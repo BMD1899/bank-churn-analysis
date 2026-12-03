@@ -1,0 +1,297 @@
+-- =====================================================================
+-- 0. СОЗДАНИЕ ТАБЛИЦЫ И ЗАГРУЗКА ДАННЫХ
+-- =====================================================================
+CREATE TABLE churn (
+    row_number        INTEGER,
+    customer_id       INTEGER,
+    surname           TEXT,
+    credit_score      INTEGER,
+    geography         TEXT,
+    gender            TEXT,
+    age               INTEGER,
+    tenure            INTEGER,
+    balance           NUMERIC,
+    num_of_products   INTEGER,
+    has_cr_card       INTEGER,   -- 1 = есть кредитная карта
+    is_active_member  INTEGER,   -- 1 = активный клиент
+    estimated_salary  NUMERIC,
+    exited            INTEGER    -- 1 = клиент ушёл, 0 = остался);
+
+-- Загрузка CSV: pgAdmin -> правая кнопка на таблице churn ->
+-- Import/Export Data. Формат csv, кодировка UTF8, Header = включён,
+-- разделитель "," (запятая).
+
+
+-- =====================================================================
+-- 1. ПРОВЕРКА КАЧЕСТВА ДАННЫХ
+-- =====================================================================
+
+-- 1.1 Количество строк (10 000)
+SELECT COUNT(*) AS total_rows
+FROM churn;
+
+-- 1.2 Дубликаты по идентификатору клиента и по номеру строки (0 и 0)
+SELECT COUNT(*) - COUNT(DISTINCT customer_id) AS duplicate_ids,
+       COUNT(*) - COUNT(DISTINCT row_number)  AS duplicate_row_numbers
+FROM churn;
+
+-- 1.3 Пропуски (NULL) в столбцах (везде 0)
+SELECT
+    COUNT(*) FILTER (WHERE surname IS NULL)          AS surname_null,
+    COUNT(*) FILTER (WHERE credit_score IS NULL)     AS credit_score_null,
+    COUNT(*) FILTER (WHERE geography IS NULL)        AS geography_null,
+    COUNT(*) FILTER (WHERE gender IS NULL)           AS gender_null,
+    COUNT(*) FILTER (WHERE age IS NULL)              AS age_null,
+    COUNT(*) FILTER (WHERE balance IS NULL)          AS balance_null,
+    COUNT(*) FILTER (WHERE estimated_salary IS NULL) AS salary_null
+FROM churn;
+
+-- 1.4 Допустимые значения категорий
+-- Страны: France 5014, Germany 2509, Spain 2477
+SELECT geography, COUNT(*) AS clients
+FROM churn
+GROUP BY geography
+ORDER BY clients DESC;
+
+-- Пол: Male 5457, Female 4543
+SELECT gender, COUNT(*) AS clients
+FROM churn
+GROUP BY gender
+ORDER BY clients DESC;
+
+-- 1.5 Признаки 0/1 содержат только 0 и 1 (ошибочных значений нет)
+SELECT
+    COUNT(*) FILTER (WHERE has_cr_card      NOT IN (0, 1)) AS wrong_has_cr_card,
+    COUNT(*) FILTER (WHERE is_active_member NOT IN (0, 1)) AS wrong_is_active_member,
+    COUNT(*) FILTER (WHERE exited           NOT IN (0, 1)) AS wrong_exited
+FROM churn;
+
+-- 1.6 Число продуктов: 1 = 5084, 2 = 4590, 3 = 266, 4 = 60
+SELECT num_of_products, COUNT(*) AS clients
+FROM churn
+GROUP BY num_of_products
+ORDER BY num_of_products;
+
+-- 1.7 Диапазоны значений: возраст 18-92, скоринг 350-850,
+--     баланс 0 - 250898.09, зарплата 11.58 - 199992.48
+SELECT MIN(age)              AS min_age,       MAX(age)              AS max_age,
+       MIN(credit_score)     AS min_score,     MAX(credit_score)     AS max_score,
+       MIN(balance)          AS min_balance,   MAX(balance)          AS max_balance,
+       MIN(estimated_salary) AS min_salary,    MAX(estimated_salary) AS max_salary
+FROM churn;
+
+-- 1.8 Логические проверки (во всех запросах результат 0 строк / 0)
+SELECT COUNT(*) AS tenure_greater_than_age
+FROM churn
+WHERE tenure > age;
+
+SELECT age          FROM churn WHERE age < 18;
+SELECT balance      FROM churn WHERE balance < 0;
+SELECT credit_score FROM churn WHERE credit_score < 0;
+
+-- 1.9 Фамилии с некорректными символами (92 записи, вместо символа стоит "?")
+-- Фамилия в анализе не используется, записи оставлены без изменений.
+SELECT row_number, surname
+FROM churn
+WHERE surname LIKE '%?%';
+
+SELECT COUNT(*) AS weird_surnames
+FROM churn
+WHERE surname LIKE '%?%';
+
+-- Альтернативная проверка: любые символы, кроме латинских букв,
+-- пробела, дефиса и апострофа
+SELECT row_number, surname
+FROM churn
+WHERE surname ~ '[^a-zA-Z\s''-]';
+
+-- 1.10 Лишние пробелы в текстовых столбцах (ожидаем 0)
+SELECT COUNT(*) AS rows_with_spaces
+FROM churn
+WHERE surname <> TRIM(surname) OR geography <> TRIM(geography);
+
+-- 1.11 Нулевой баланс: 3617 клиентов (36,2%). Это особенность данных, не ошибка.
+SELECT COUNT(*) AS zero_balance,
+       ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM churn), 1) AS pct
+FROM churn
+WHERE balance = 0;
+
+-- 1.12 Среднее и медиана (возраст 38.9 / 37; баланс 76485.89 / 97198.54;
+--      зарплата 100090.24 / 100193.92)
+SELECT ROUND(AVG(age), 1)                                      AS avg_age,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY age)        AS median_age,
+       ROUND(AVG(balance), 2)                                  AS avg_balance,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY balance)    AS median_balance,
+       ROUND(AVG(estimated_salary), 2)                         AS avg_salary,
+       PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY estimated_salary) AS median_salary
+FROM churn;
+
+-- 1.13 Медиана баланса только среди клиентов с ненулевым балансом (119839.69)
+SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY balance) AS median_nonzero_balance
+FROM churn
+WHERE balance > 0;
+
+-- 1.14 Крайние значения: просмотр, а не удаление
+SELECT * FROM churn ORDER BY age DESC LIMIT 10;
+SELECT * FROM churn ORDER BY balance DESC LIMIT 10;
+SELECT * FROM churn ORDER BY credit_score ASC LIMIT 10;
+
+-- Вывод по разделу: пропусков и дубликатов нет, ошибочных значений нет,
+-- ни одна строка не удалена.
+
+
+-- =====================================================================
+-- 2. АНАЛИЗ ОТТОКА
+-- =====================================================================
+
+-- 2.1 Общая доля ушедших: 10 000 клиентов, 2037 ушли, 20,37%
+SELECT COUNT(*)                                        AS total_clients,
+       SUM(exited)                                     AS exited_clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 2)        AS churn_pct
+FROM churn;
+
+-- 2.2 По странам: Germany 32,4%, Spain 16,7%, France 16,2%
+SELECT geography,
+       COUNT(*)                                        AS clients,
+       SUM(exited)                                     AS exited_clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY geography
+ORDER BY churn_pct DESC;
+
+-- 2.3 Профиль клиентов по странам (возраст, баланс, нулевой баланс,
+--     активность, число продуктов). В Германии нет нулевых балансов,
+--     во Франции и Испании их около 48%.
+SELECT geography,
+       ROUND(AVG(age), 1)                                                     AS avg_age,
+       ROUND(AVG(balance), 0)                                                 AS avg_balance,
+       ROUND(100.0 * COUNT(*) FILTER (WHERE balance = 0) / COUNT(*), 1)       AS zero_balance_pct,
+       ROUND(100.0 * SUM(is_active_member) / COUNT(*), 1)                     AS active_pct,
+       ROUND(AVG(num_of_products), 2)                                         AS avg_products
+FROM churn
+GROUP BY geography
+ORDER BY geography;
+
+-- 2.4 По числу продуктов: 27,7% / 7,6% / 82,7% / 100,0%
+SELECT num_of_products,
+       COUNT(*)                                        AS clients,
+       SUM(exited)                                     AS exited_clients,
+       COUNT(*) - SUM(exited)                          AS stayed,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY num_of_products
+ORDER BY num_of_products;
+
+-- 2.5 По активности: неактивные (0) 26,9%, активные (1) 14,3%
+SELECT is_active_member,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY is_active_member
+ORDER BY is_active_member;
+
+-- 2.6 По типу баланса: нулевой 13,8%, ненулевой 24,1%
+SELECT CASE WHEN balance = 0 THEN 'нулевой' ELSE 'ненулевой' END AS balance_type,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY 1
+ORDER BY 1;
+
+-- 2.7 По странам только среди клиентов с ненулевым балансом:
+--     France 18,2%, Germany 32,4%, Spain 19,6%
+SELECT geography,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+WHERE balance > 0
+GROUP BY geography
+ORDER BY geography;
+
+-- 2.8 Страна и число продуктов вместе (закономерность одинакова во всех странах)
+SELECT geography, num_of_products,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY geography, num_of_products
+ORDER BY geography, num_of_products;
+
+-- 2.9 По возрастным группам: 7,6% / 10,9% / 30,8% / 56,0% / 27,9%
+-- (в отчёте и Excel первая группа называется "до 30", возраст от 18)
+SELECT CASE WHEN age < 30 THEN '18-29'
+            WHEN age < 40 THEN '30-39'
+            WHEN age < 50 THEN '40-49'
+            WHEN age < 60 THEN '50-59'
+            ELSE '60+' END                             AS age_group,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY 1
+ORDER BY 1;
+
+-- 2.10 Страна и возрастная группа вместе (Германия выше в каждой группе)
+SELECT geography,
+       CASE WHEN age < 30 THEN '18-29'
+            WHEN age < 40 THEN '30-39'
+            WHEN age < 50 THEN '40-49'
+            WHEN age < 60 THEN '50-59'
+            ELSE '60+' END                             AS age_group,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY geography, 2
+ORDER BY geography, age_group;
+
+-- 2.11 Доля клиентов 40-59 лет среди всех ушедших:
+--      1293 из 2037 = 63,5%
+SELECT SUM(exited) FILTER (WHERE age BETWEEN 40 AND 59) AS exited_40_59,
+       SUM(exited)                                      AS exited_total,
+       ROUND(100.0 * SUM(exited) FILTER (WHERE age BETWEEN 40 AND 59)
+             / SUM(exited), 1)                          AS share_pct
+FROM churn;
+
+-- 2.12 По полу: женщины 25,1% (1139 из 4543), мужчины 16,5% (898 из 5457)
+SELECT gender,
+       COUNT(*)                                        AS clients,
+       SUM(exited)                                     AS exited_clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY gender
+ORDER BY gender;
+
+-- 2.13 Страна и пол: женщины чаще мужчин в каждой стране
+--      (France 20,3 / 12,7; Germany 37,6 / 27,8; Spain 21,2 / 13,1)
+SELECT geography, gender,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY geography, gender
+ORDER BY geography, gender;
+
+-- 2.14 Кредитная карта: 20,8% без карты, 20,2% с картой (влияния нет)
+SELECT has_cr_card,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY has_cr_card
+ORDER BY has_cr_card;
+
+-- 2.15 Кредитный скоринг: заметно выше отток только при скоринге ниже 500 (23,7%)
+SELECT CASE WHEN credit_score < 500 THEN '350-499'
+            WHEN credit_score < 600 THEN '500-599'
+            WHEN credit_score < 700 THEN '600-699'
+            WHEN credit_score < 800 THEN '700-799'
+            ELSE '800-850' END                         AS score_group,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY 1
+ORDER BY 1;
+
+-- 2.16 Стаж в банке: доля колеблется от 17,2% до 23,0% без устойчивого тренда
+SELECT tenure,
+       COUNT(*)                                        AS clients,
+       ROUND(100.0 * SUM(exited) / COUNT(*), 1)        AS churn_pct
+FROM churn
+GROUP BY tenure
+ORDER BY tenure;
