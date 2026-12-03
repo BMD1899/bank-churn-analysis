@@ -22,7 +22,7 @@
 
 ## Пример результата
 
-![Отток по возрасту](screenshots/02_churn_by_age.png)
+/screenshots/25_churn_by_age.png
 
 ## Как воспроизвести
 
